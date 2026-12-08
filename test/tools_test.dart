@@ -1,37 +1,41 @@
+import 'package:flutter_ai_whisper/sessions.dart';
 import 'package:flutter_ai_whisper/tools/inject_state_variable.dart';
 import 'package:flutter_ai_whisper/tools/list_active_state_holders.dart';
+import 'package:flutter_ai_whisper/tools/tool_utils.dart';
 import 'package:flutter_ai_whisper/tools/trigger_route_navigation.dart';
 import 'package:flutter_ai_whisper/vm_bridge.dart';
-import 'package:mcp_server/mcp_server.dart';
 import 'package:test/test.dart';
 
-/// Concatenates the text content of a tool result.
-String textOf(CallToolResult result) => result.content
-    .map((c) => c is TextContent ? c.text : c.toString())
-    .join('\n');
-
 void main() {
-  // A disconnected bridge, so we exercise argument validation and the
+  // An empty registry, so we exercise argument validation and the
   // disconnected code paths without needing a live Flutter app.
-  final bridge = VmBridge();
+  final sessions = SessionRegistry();
 
   group('tools when not connected', () {
     test('list_active_state_holders reports disconnection', () async {
-      final result = await listActiveStateHolders(bridge, const {});
+      final result = await listActiveStateHolders(sessions, const {});
       expect(result.isError, isTrue);
       expect(textOf(result), contains('Not connected'));
     });
 
     test('inject_state_variable reports disconnection', () async {
-      final result = await injectStateVariable(bridge, {'expression': 'x = 1'});
+      final result = await injectStateVariable(sessions, {
+        'expression': 'x = 1',
+      });
       expect(result.isError, isTrue);
       expect(textOf(result), contains('Not connected'));
     });
 
     test('trigger_route_navigation reports disconnection', () async {
-      final result = await triggerRouteNavigation(bridge, {
+      final result = await triggerRouteNavigation(sessions, {
         'routePath': '/profile',
       });
+      expect(result.isError, isTrue);
+      expect(textOf(result), contains('Not connected'));
+    });
+
+    test('pop_route reports disconnection', () async {
+      final result = await popRoute(sessions, const {});
       expect(result.isError, isTrue);
       expect(textOf(result), contains('Not connected'));
     });
@@ -39,22 +43,24 @@ void main() {
 
   group('argument validation', () {
     test('inject_state_variable requires expression or target+value', () async {
-      final result = await injectStateVariable(bridge, const {});
+      final result = await injectStateVariable(sessions, const {});
       expect(result.isError, isTrue);
       expect(textOf(result), contains('Provide either'));
     });
 
-    test('inject_state_variable accepts expression only', () async {
-      // Still disconnected, but it must get past argument validation and fail
-      // on connection instead.
-      final result = await injectStateVariable(bridge, {'expression': 'a.b()'});
-      expect(textOf(result), isNot(contains('Provide either')));
-    });
-
     test('trigger_route_navigation requires routePath', () async {
-      final result = await triggerRouteNavigation(bridge, const {});
+      final result = await triggerRouteNavigation(sessions, const {});
       expect(result.isError, isTrue);
       expect(textOf(result), contains('routePath'));
+    });
+
+    test('trigger_route_navigation rejects an unknown mode', () async {
+      final result = await triggerRouteNavigation(sessions, {
+        'routePath': '/profile',
+        'mode': 'sideways',
+      });
+      expect(result.isError, isTrue);
+      expect(textOf(result), contains('mode'));
     });
   });
 
@@ -83,6 +89,51 @@ void main() {
           ),
         ),
       );
+    });
+  });
+
+  group('SessionRegistry', () {
+    test('resolve throws the friendly not-connected message', () async {
+      final registry = SessionRegistry();
+      await expectLater(
+        registry.resolve(const {}),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('connect_to_app'), contains('Tooling Daemon')),
+          ),
+        ),
+      );
+    });
+
+    test('resolve reports unknown session ids', () async {
+      final registry = SessionRegistry();
+      await expectLater(
+        registry.resolve(const {'app': 'app-9'}),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('No connected app with id "app-9"'),
+          ),
+        ),
+      );
+    });
+
+    test('describe lists no apps before connect', () {
+      final registry = SessionRegistry();
+      expect(registry.describe(), contains('No apps connected'));
+    });
+  });
+
+  group('dartStringLiteral', () {
+    test('escapes quotes, dollars, backslashes, and newlines', () {
+      expect(dartStringLiteral("it's"), r"'it\'s'");
+      expect(dartStringLiteral(r'a\b'), r"'a\\b'");
+      expect(dartStringLiteral(r'$x'), r"'\$x'");
+      expect(dartStringLiteral('a\nb'), r"'a\nb'");
+      expect(dartStringLiteral(null), "''");
     });
   });
 }

@@ -4,7 +4,7 @@ MCP server that inspects and injects state in a running Flutter app over the Dar
 VM Service.
 
 **Read `AGENTS.md` first — it is the canonical guide** covering architecture,
-the five tools, platform differences, scope and reachability, expression rules,
+the nineteen tools, platform differences, scope and reachability, expression rules,
 rebuild semantics, state-management recipes, and the development workflow. This
 file adds Copilot-specific notes only.
 

@@ -65,6 +65,7 @@ class _HomePageState extends State<HomePage> {
           children: [
             Text('count: ${counterCubit.count}'),
             Text('local: $_localCounter'),
+            Text('builds: $buildCount'),
             const SizedBox(height: 16),
             ElevatedButton(
               onPressed: () {
@@ -150,20 +151,38 @@ Push a route that `MaterialApp.routes` already contains:
 }
 ```
 
-Read the labels after the next frame:
+Read the labels after the next frame — `read_screen_text` replaces the
+hand-written tree walk:
 
 ```json
 {
-  "name": "inject_state_variable",
-  "arguments": {
-    "expression": "(() { final texts = <String>[]; void walk(Element e) { final w = e.widget; if (w is Text && (w.data ?? '').trim().isNotEmpty) texts.add(w.data!); e.visitChildren(walk); } walk(WidgetsBinding.instance.rootElement!); return texts.join(' | '); })()"
-  }
+  "name": "read_screen_text",
+  "arguments": {}
 }
 ```
 
 On the home route that string includes `count: 42` and `local: 12`. On
 `/profile` it includes `Profile`, and the home `State` does not repaint until
-you pop back.
+you pop back (`pop_route`).
+
+## 4b. Drive it like a user
+
+The interaction tools tap, fill, and drag the running app through real
+pointer events:
+
+```json
+{ "name": "tap_widget", "arguments": { "text": "increment" } }
+```
+
+Then confirm with the screen text:
+
+```json
+{ "name": "read_screen_text", "arguments": {} }
+```
+
+`count:` and `local:` both read 1, and `builds:` incremented — the button
+calls `counterCubit.increment()` and `setState`, so the repaint is real. If
+an interaction throws, `read_app_logs` shows the framework error.
 
 ## 5. What to expect
 

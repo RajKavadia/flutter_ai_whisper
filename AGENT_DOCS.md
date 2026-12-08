@@ -47,15 +47,23 @@ If a change touches any of these, every file above must be updated:
 - `connect_to_app` needs no URI: it auto-discovers via the Dart Tooling Daemon.
   Never copy the `flutter run` URI — its path is a per-run auth code.
 - The app URL is the static web server, not the VM Service.
+- `connect_to_app` returns a session id; tools take it as their optional `app`
+  argument. Discovered sessions reconnect automatically after an app restart;
+  pasted-URI sessions cannot.
+- Prefer the purpose-built tools (`find_widgets`, `tap_widget`,
+  `read_screen_text`, `read_app_logs`) over hand-written `evaluate` snippets.
 - An expression is evaluated in exactly one library scope; visibility follows
   that library's import/export graph.
 - Flutter Web cannot enumerate state (`getClassList`, `rootLib.variables` and
-  `dart:mirrors` are unavailable).
+  `dart:mirrors` are unavailable) — `suggest_state_holders` derives names from
+  the app source instead.
 - Prefer `expression` over `target`/`value`; `final` globals reject assignment.
 - `evaluate` takes one expression, not statements.
 - Private members require `libraryUri` — fields, classes and methods alike.
 - Mutating an object does not update the view; plain fields need `setState`,
   and it rebuilds on the next frame rather than inline — and is deferred
   entirely when the page is offstage under another route.
+- `enter_text` writes the controller and never fires `onChanged`; pass
+  `submit: true` to invoke `onSubmitted`.
 - You can only reach what the object exposes; a getter with no setter cannot
   be assigned.

@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+
+- Widget-tree inspection tools: `read_widget_tree` (indented element-tree dump
+  with keys and text), `find_widgets` (match by type / key / text, reports the
+  match index and ancestors), and `read_screen_text` (every visible string —
+  the "confirm the screen, not the variable" check as one call). These replace
+  the hand-written `walk(WidgetsBinding.instance.rootElement!)` snippets the
+  README used to teach.
+- UI interaction tools: `tap_widget`, `enter_text`, and `swipe`. They locate
+  widgets with the same criteria as `find_widgets` and act through real
+  pointer events (`WidgetsBinding.handlePointerEvent`), so the app's own
+  gesture recognizers respond. `enter_text` writes the field's controller and
+  can invoke `onSubmitted`.
+- App log capture: the server subscribes to the app's `Stdout`, `Stderr`, and
+  `Logging` VM streams at connect, forwards lines live to MCP logging, and the
+  new `read_app_logs` tool reads back a 500-line ring buffer. Framework errors
+  in debug builds land on stdout, so agents see exceptions their injections
+  cause.
+- `suggest_state_holders` — the Flutter Web fallback: statically scans
+  `lib/**.dart` for state-like top-level variables and classes (using the
+  analyzer, with the same name patterns as the heap search) and probes the
+  variables live in their declaring libraries. Works unconnected as a
+  source-only listing.
+- `start_state_watch` / `stop_state_watch` — poll Dart expressions on an
+  interval and send an MCP log notification from the `state_watch` logger when
+  any value changes.
+- Multi-app sessions: `connect_to_app` returns a session id (`app-1`, ...),
+  every tool accepts it as an optional `app` argument, and sessions stay open
+  in parallel (for example an Android app and a Chrome app at once).
+- Automatic reconnection: before each call the server probes the socket. When
+  the app stopped or was relaunched, a discovered session re-discovers through
+  the Dart Tooling Daemon and reconnects transparently (notices arrive as MCP
+  logs). Watches stay bound because the same bridge instance is reused.
+- Navigation modes: `trigger_route_navigation` gained `mode` — `push`
+  (default), `replace`, or `removeAll` — and a new `pop_route` tool pops with
+  `maybePop`, so `PopScope` / `WillPopScope` guards are respected.
+- MCP prompts and resources, previously declared but empty:
+  `connect-and-list-state`, `set-state-and-confirm`, `open-route-and-verify`,
+  `drive-the-ui` prompts, and `flutter-ai-whisper://sessions` /
+  `flutter-ai-whisper://app-logs` resources.
+- CI (`.github/workflows/ci.yml`): format, analyze, test, and publish dry-run
+  for the server; pub get, analyze, and test for the example app and the
+  DevTools extension with the Flutter SDK.
+
+### Changed
+
+- Tools resolve their connection through a session registry instead of a
+  single global bridge; `connect_to_app` results name the session id.
+- `list_active_state_holders` now points at `suggest_state_holders` on
+  Flutter Web, where heap enumeration is unavailable.
+- Version is defined once in `lib/version.dart`; a test fails the build when
+  it drifts from `pubspec.yaml` or `CHANGELOG.md`.
+
+### Fixed
+
+- The example app's widget test was the stale `flutter create` template
+  (expected `Icons.add` and `'0'` / `'1'`, which the walkthrough app does not
+  contain). It now drives the real app, and the `_HomePageState.buildCount`
+  static is shown on screen so rebuilds are assertable.
+
+### Tests
+
+- A fake Dart VM Service WebSocket server (`test/fake_vm_service.dart`)
+  exercises connect, evaluate, library resolution, session targeting, dead
+  sessions, and log forwarding without a running Flutter app.
+- Every app-side snippet the interaction and tree tools evaluate is parsed
+  with the analyzer (`test/snippets_test.dart`), which catches template
+  escaping bugs (and caught one during development).
+
 ## 1.3.0
 
 ### Added

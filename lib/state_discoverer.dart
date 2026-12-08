@@ -20,7 +20,11 @@ class StateDiscoverer {
   /// Creates a discoverer bound to the connected VM bridge.
   StateDiscoverer(this._bridge);
 
-  static const _namePatterns = [
+  /// Name fragments that mark a type or variable as state-holder-like.
+  ///
+  /// Shared with the static source scanner, so the names it suggests match
+  /// the names the heap search reports.
+  static const namePatterns = [
     'Bloc',
     'Notifier',
     'State',
@@ -130,5 +134,9 @@ class StateDiscoverer {
   }
 
   bool _looksLikeStateHolder(String name) =>
-      _namePatterns.any((p) => name.contains(p));
+      StateDiscoverer.looksLikeStateHolder(name);
+
+  /// Whether [name] contains one of the state-holder name fragments.
+  static bool looksLikeStateHolder(String name) =>
+      namePatterns.any((p) => name.contains(p));
 }

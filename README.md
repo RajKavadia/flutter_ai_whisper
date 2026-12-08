@@ -42,6 +42,9 @@ Dart VM already exposes, so an agent can:
 - list the apps that are running and connect without copying a URI
 - read live state (cubits, notifiers, blocs, GetX controllers, plain objects)
 - change that state by evaluating real Dart inside the app
+- read the widget tree and the on-screen text, and confirm repaints
+- tap buttons, fill text fields, and swipe — driving the UI like a user
+- watch the app's logs and framework errors while it does all of that
 - push a named route, with no `navigatorKey` added to the app
 
 It is a **developer tool**, not a Flutter plugin. You do not add it to the
@@ -208,13 +211,30 @@ Run in debug, open DevTools → **Extensions → flutter_ai_whisper**. The
 | Tool | What the agent uses it for |
 | --- | --- |
 | `discover_running_apps` | List debug sessions and their VM Service URIs. |
-| `connect_to_app` | Connect. Safe with no arguments. |
+| `connect_to_app` | Connect. Safe with no arguments. Returns the session id. |
 | `list_active_state_holders` | Report live state, or probe expressions you name. |
+| `suggest_state_holders` | Scan the app source for holder names and probe them — the Flutter Web fallback. |
 | `inject_state_variable` | Evaluate Dart in the app to change state. |
-| `trigger_route_navigation` | Push a named route that the app already registered. |
+| `trigger_route_navigation` | Push, replace, or clear-and-push a named route. |
+| `pop_route` | Pop the top route (`maybePop`, so pop guards are respected). |
+| `read_widget_tree` | Dump the live element tree with keys and text. |
+| `find_widgets` | Match widgets by `type` / `key` / `text`. |
+| `read_screen_text` | Every visible text string — the "did the screen change" check. |
+| `tap_widget` | Tap a matched widget through real pointer events. |
+| `enter_text` | Fill a text field, optionally invoking `onSubmitted`. |
+| `swipe` | Drag left / right / up / down from a widget or the screen center. |
+| `read_app_logs` | The app's stdout / stderr / `dart:developer` output since connect. |
+| `start_state_watch` | Poll expressions; notify on change. |
+| `stop_state_watch` | Stop the watch. |
 | `start_change_refresh` | After analysis is clean, reload changed classes and call their methods. |
 | `refresh_changed_members` | Run that refresh once and report the class and method names. |
 | `stop_change_refresh` | Stop the refresh interval. |
+
+Most tools take an optional `app` argument — the session id from
+`connect_to_app`, for example `app-1`. Omit it to use the most recently
+connected app. The server also registers prompts (`connect-and-list-state`,
+`set-state-and-confirm`, `open-route-and-verify`, `drive-the-ui`) and resources
+(`flutter-ai-whisper://sessions`, `flutter-ai-whisper://app-logs`).
 
 ### `discover_running_apps`
 
@@ -229,8 +249,16 @@ Run in debug, open DevTools → **Extensions → flutter_ai_whisper**. The
 | `vmUri` | no | WebSocket URI of one specific app. Omit it to auto-discover. |
 | `workspaceFilter` | no | Substring of the workspace root used during auto-discovery. |
 
-The result also reports which VM features this target implements. Flutter Web
-cannot enumerate the heap. Native debug builds can.
+The result names the new session id and reports which VM features this target
+implements. Flutter Web cannot enumerate the heap. Native debug builds can.
+
+Sessions stay open in parallel: connect to the Android app and the Chrome app
+in the same conversation, then pass `app` to each tool. Before every call the
+server probes the socket — if the app was stopped or relaunched, a discovered
+session reconnects through the Dart Tooling Daemon automatically (a notice
+arrives in the MCP log) and the call proceeds. Sessions opened from a pasted
+`vmUri` cannot reconnect this way, because the auth code is per-run; the error
+then says to call `connect_to_app` with no arguments.
 
 ### `list_active_state_holders`
 
@@ -239,6 +267,18 @@ cannot enumerate the heap. Native debug builds can.
 | `filter` | no | Case-insensitive substring match on the holder name. |
 | `expressions` | no | Dart expressions to evaluate, such as `counterCubit.count`. Required on Flutter Web. |
 | `libraryUri` | no | Library to evaluate in. Required for private names. |
+
+### `suggest_state_holders`
+
+| Parameter | Required | Description |
+| --- | --- | --- |
+| `packageRoot` | yes | Absolute path of the Flutter package that contains `lib/`. |
+
+Scans `lib/**.dart` for top-level variables and classes with state-like names
+(the same `Bloc` / `Cubit` / `Notifier` / `Controller` / `Store` / ... list the
+heap search uses), then evaluates each variable in its own declaring library
+against the connected app. On Flutter Web this replaces enumeration, which does
+not exist there; unconnected, it still lists the candidates from source.
 
 ### `inject_state_variable`
 
@@ -264,12 +304,82 @@ statements in an immediately invoked function:
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `routePath` | yes | Named route, for example `/profile`. |
+| `mode` | no | `push` (default), `replace` (replace the top route), or `removeAll` (clear the stack, then push). |
 
 The tool walks the element tree until it finds a context under a `Navigator`.
 `Navigator.of` on `rootElement` throws, because that element sits above the
 navigator. The route must already exist in the app's `routes` table (or an
 equivalent `onGenerateRoute`). The tool cannot invent a page that was never
 registered.
+
+### `pop_route`
+
+Pops the top route with `maybePop`, so `PopScope` / `WillPopScope` guards are
+respected. Takes no parameters beyond `app`.
+
+### `read_widget_tree`, `find_widgets`, `read_screen_text`
+
+| Parameter | Required | Description |
+| --- | --- | --- |
+| `typeFilter` (`read_widget_tree`) | no | Substring of the widget class name to include. |
+| `type` / `key` / `text` (`find_widgets`) | no | Match criteria, combined with AND. |
+| `limit` (`find_widgets`) | no | Maximum matches. Defaults to 20. |
+| `maxDepth` / `maxNodes` (`read_widget_tree`) | no | Tree walk bounds. Default 12 / 400. |
+
+`read_widget_tree` dumps the element tree, one widget per line, with keys and
+text contents. `find_widgets` matches by class-name substring, key substring,
+or displayed-text substring, and reports the match number, its ancestors, and
+the criteria to pass on to `tap_widget` / `enter_text` / `swipe` with an
+`index`. `read_screen_text` returns every visible text string — it replaces
+the "confirm the screen, not the variable" snippet below.
+
+### `tap_widget`, `enter_text`, `swipe`
+
+| Parameter | Required | Description |
+| --- | --- | --- |
+| `type` / `key` / `text` | see below | The same match criteria as `find_widgets`. |
+| `index` | no | Which match to act on when several match. Defaults to 0. |
+| `text` (`enter_text`) | yes | The text to put in the field. |
+| `submit` (`enter_text`) | no | Also invoke the field's `onSubmitted`. |
+| `direction` (`swipe`) | yes | `left`, `right`, `up`, or `down`. |
+| `distance` (`swipe`) | no | Logical pixels. Defaults to 300. |
+
+These tools locate a widget with the `find_widgets` criteria and act on it
+through `WidgetsBinding.instance.handlePointerEvent` — real pointer events, so
+the app's own gesture recognizers respond exactly as to a finger. `tap_widget`
+and `enter_text` need at least one criterion; `swipe` starts from the screen
+center when none is given.
+
+`enter_text` writes the field's `TextEditingController`, which repaints on the
+next frame but does **not** fire `onChanged`; pass `submit: true` to invoke the
+field's `onSubmitted` handler instead. After each interaction, confirm with
+`read_screen_text`, and check `read_app_logs` when nothing happens.
+
+### `read_app_logs`
+
+| Parameter | Required | Description |
+| --- | --- | --- |
+| `limit` | no | Maximum lines, newest kept. Defaults to 100. |
+| `stream` | no | `stdout`, `stderr`, or `logging`. Omit for all. |
+| `filter` | no | Case-insensitive substring filter on the message. |
+
+The server subscribes to the app's `Stdout`, `Stderr`, and `Logging` VM streams
+at connect: debug `print`s, Flutter framework errors (debug builds print them
+on stdout), and `dart:developer.log` output. Lines are forwarded live to the
+MCP logging channel under the `app` logger and kept in a 500-line ring buffer
+that this tool reads back.
+
+### `start_state_watch` / `stop_state_watch`
+
+| Parameter | Required | Description |
+| --- | --- | --- |
+| `expressions` | yes | Dart expressions to poll, such as `["counterCubit.count"]`. |
+| `intervalSeconds` | no | Seconds between polls. Defaults to 2. |
+| `libraryUri` | no | Library to evaluate in. Needed for private names. |
+
+The watch reports the baseline once, then sends an MCP log notification from
+the `state_watch` logger whenever any value changes (`expr: 41 => 42`). It
+survives an app restart because the session reconnects automatically.
 
 ### `start_change_refresh`
 
@@ -300,8 +410,10 @@ Stops the interval. Takes no parameters.
 | `dart:mirrors` | yes | no |
 | Named-route navigation | yes | yes |
 
-On Flutter Web, `list_active_state_holders` cannot search the heap. Read the
-app source, then probe the names:
+On Flutter Web, `list_active_state_holders` cannot search the heap. Call
+`suggest_state_holders` with the app's `packageRoot` — it derives the holder
+names from `lib/**.dart` and probes them in their declaring libraries. Or read
+the source and name the holders yourself:
 
 ```json
 {
@@ -444,6 +556,15 @@ Match the widget in the element tree, cast its `State`, and write inside
 
 ### Confirm the screen, not the variable
 
+The `read_screen_text` tool does this in one call:
+
+```json
+{ "name": "read_screen_text", "arguments": {} }
+```
+
+The equivalent hand-written walk, for when you want it inline in one
+expression:
+
 ```dart
 (() {
   final texts = <String>[];
@@ -459,17 +580,24 @@ Match the widget in the element tree, cast its `State`, and write inside
 
 ## Prompts that work
 
-After the server is registered and the app is running:
+The server registers these as MCP prompts (`connect-and-list-state`,
+`set-state-and-confirm`, `open-route-and-verify`, `drive-the-ui`), so the
+client can pick them from a list. After the server is registered and the app
+is running:
 
 > Connect to the running app and list the state you can see. On web, read the
 > source and probe the top-level holders by name.
 
 > Set the cart total to 19.99 by calling the method the store already exposes.
 > If the page does not rebuild by itself, do it inside setState, then read the
-> Text widgets to confirm.
+> screen text to confirm.
 
 > Open the `/profile` route, then come back and tell me whether the home page
 > rebuilt.
+
+> In the running app, accomplish: log in as test@example.com. Use
+> find_widgets to locate the controls, tap_widget to tap them, enter_text to
+> fill fields. After each step, read the screen text to confirm.
 
 A worked counter app, including the private-state case, is in
 [`example/README.md`](example/README.md).
@@ -481,11 +609,14 @@ A worked counter app, including the private-state case, is in
 | `Not connected to a Flutter app` | Call `connect_to_app` with no arguments. |
 | `WebSocketException` and HTTP 200 | You used the app URL. Use discovery, or the `debug service` WebSocket. |
 | HTTP 403 | The auth code is missing or from a previous run. Reconnect with no URI. |
+| `stopped or restarted` after an app relaunch | The session could not re-discover. Call `connect_to_app` with no arguments. |
 | `Setter not found` | The target is `final`. Call a method via `expression`. |
 | `Undefined name '_x'` | Pass `libraryUri` of the declaring library. |
-| Empty state list on web | Pass `expressions`. Heap enumeration does not exist on web. |
+| Empty state list on web | Call `suggest_state_holders`, or pass `expressions`. Heap enumeration does not exist on web. |
 | Navigation says the route was rejected | Register that name in the app's route table. |
 | Variable changed, screen did not | Wrap the write in `setState`, or pop back to that route first. |
+| `tap_widget` says `no-matching-widget` | Loosen or change criteria; run `find_widgets` first and pass its match `index`. |
+| `enter_text` filled the field but `onChanged` did not fire | Programmatic writes never do. Pass `submit: true` to invoke `onSubmitted`. |
 
 Tool failures come back as `isError: true`. They do not drop the MCP session.
 `isError` is nullable: `null` means success.
@@ -502,10 +633,20 @@ open that socket can read and overwrite runtime state.
 ## Development
 
 ```console
-dart pub get
+dart pub get --no-example
 dart analyze
 dart test
 ```
+
+The tests include a fake VM Service WebSocket server
+([`test/fake_vm_service.dart`](test/fake_vm_service.dart)), so connection,
+reconnect, log forwarding, and every emitted app-side snippet are covered
+without a running Flutter app. The interaction snippets are also parsed with
+the analyzer in [`test/snippets_test.dart`](test/snippets_test.dart), which
+catches escaping bugs before they reach a real app.
+
+CI runs these checks plus the example app and the DevTools extension with the
+Flutter SDK (`.github/workflows/ci.yml`).
 
 Agent-facing rules (connection, privacy, rebuilds, state-management recipes)
 live in [`AGENTS.md`](AGENTS.md). [`llms.txt`](llms.txt) is the same guide for

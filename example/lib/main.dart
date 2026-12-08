@@ -47,6 +47,7 @@ class _HomePageState extends State<HomePage> {
           children: [
             Text('count: ${counterCubit.count}'),
             Text('local: $_localCounter'),
+            Text('builds: $buildCount'),
             const SizedBox(height: 16),
             ElevatedButton(
               onPressed: () {

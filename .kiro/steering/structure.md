@@ -12,16 +12,19 @@ flutter_ai_whisper/
 │   └── main.dart               Entry point: CLI args, MCP server, tool schemas
 ├── lib/
 │   ├── discovery.dart          Finds running apps via the Dart Tooling Daemon
+│   ├── sessions.dart           Connected-app registry, `app` targeting, auto-reconnect
 │   ├── state_discoverer.dart   Class-pattern + library-variable discovery
-│   ├── vm_bridge.dart          VM Service connection and `evaluate`
-│   └── tools/
-│       ├── connect_to_app.dart
-│       ├── discover_running_apps.dart
-│       ├── inject_state_variable.dart
-│       ├── list_active_state_holders.dart
-│       └── trigger_route_navigation.dart
+│   ├── state_candidates.dart   Static source scan for `suggest_state_holders`
+│   ├── app_log.dart            App log decoding and ring buffer
+│   ├── vm_bridge.dart          VM Service connection, `evaluate`, log capture
+│   ├── watch/state_watch.dart  Expression polling watch
+│   ├── server_prompts.dart     MCP prompts and resources
+│   ├── refresh/                Change-refresh: analysis gate, member parsing, planning
+│   └── tools/                  One file per tool, 19 tools
 ├── test/
-│   └── tools_test.dart
+│   ├── fake_vm_service.dart    In-test VM Service WebSocket server
+│   ├── snippets_test.dart      Parses every app-side snippet the tools emit
+│   └── ...                     Tools, sessions, logs, candidates, refresh, version
 ├── example/
 │   └── README.md               Usage walkthrough
 ├── pubspec.yaml
@@ -34,37 +37,48 @@ flutter_ai_whisper/
 | --- | --- |
 | `bin/main.dart` | Argument parsing, server startup, registering tools with full JSON schemas |
 | `lib/vm_bridge.dart` | Connecting, isolate and library resolution, `evaluate`, capability detection |
+| `lib/sessions.dart` | Session registry, per-call `app` targeting, liveness probe and reconnect |
 | `lib/discovery.dart` | `dart tooling-daemon --list`, DTD connections, app enumeration |
 | `lib/state_discoverer.dart` | Name-pattern discovery and expression probing |
 | `lib/tools/*.dart` | One tool each, returning `Future<CallToolResult>` |
 
 Keep these separate. `vm_bridge.dart` is transport; it must not contain tool
 logic. `state_discoverer.dart` is discovery; it must not connect to anything.
+`sessions.dart` owns connections and reconnection; tools resolve a bridge
+through it instead of holding one.
 
 ## Where new code goes
 
 - A new capability → new `lib/tools/<tool_name>.dart`.
 - A new way to find apps → `lib/discovery.dart`.
-- A new way to find state → `lib/state_discoverer.dart`.
+- A new way to find state → `lib/state_discoverer.dart` or
+  `lib/state_candidates.dart`.
 - Anything touching the VM Service connection → `lib/vm_bridge.dart`.
+- Anything about sessions or reconnecting → `lib/sessions.dart`.
 
 ## Adding a tool
 
 1. Create `lib/tools/<tool_name>.dart` exporting
-   `Future<CallToolResult> handler(VmBridge bridge, Map<String, dynamic> args)`.
+   `Future<CallToolResult> handler(SessionRegistry registry, Map<String, dynamic> args)`;
+   resolve the bridge with `await registry.resolve(args)`.
 2. Return `isError: true` for **expected** failures. Never let a tool throw out
    of its handler — the transport must survive so the agent can recover.
 3. Register it in `bin/main.dart` with `server.addTool`, including a complete
    JSON schema. The agent sees only that description, so it must state what the
-   tool is for, when to use it, and what its parameters mean.
-4. Add tests to `test/tools_test.dart` for argument validation and the
+   tool is for, when to use it, and what its parameters mean. Spread
+   `appParamSchema` into the properties for the `app` argument.
+4. If the tool evaluates generated Dart inside the app, add a case to
+   `test/snippets_test.dart`, which parses every emitted snippet with the
+   analyzer and catches escaping bugs.
+5. Add tests to `test/tools_test.dart` for argument validation and the
    disconnected path.
-5. Document it in `README.md`, `AGENTS.md` and `llms.txt`.
+6. Document it in `README.md`, `AGENTS.md` and `llms.txt`.
 
 ## Conventions
 
 - Dart 3.8+, strict casts and raw types.
-- One `VmBridge` instance shared by all tools; never open a second connection.
+- One `VmBridge` per connected app, owned by `lib/sessions.dart`; tools never
+  open connections themselves.
 - Prefer `evaluate` with an explicit `libraryUri` over guessing at scope.
 - Keep the app's root library as the default target; widen only deliberately.
 - `CallToolResult.isError` is **nullable** — `null` means success. Always test

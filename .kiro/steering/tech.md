@@ -43,7 +43,10 @@ Dev: `test` ^1.25.0, `lints` ^5.0.0.
 MCP client  ──stdio/JSON-RPC──>  bin/main.dart  ──WebSocket──>  app isolate
 ```
 
-A single long-lived process. One `VmBridge` holds the connection; tools share it.
+A single long-lived process. `lib/sessions.dart` holds one `VmBridge` per
+connected app; tools resolve theirs by the optional `app` argument, defaulting
+to the most recent connection. Before each call the registry probes the socket
+and re-discovers through the Dart Tooling Daemon when the app restarted.
 The process stays alive until the client disconnects.
 
 ## Platform capabilities — read before designing any change
@@ -76,8 +79,12 @@ dart pub publish --dry-run   # must report 0 warnings
 ## Testing
 
 Unit tests cover argument validation and the disconnected path in
-`test/tools_test.dart`. They deliberately avoid requiring a live Flutter app, so
-CI stays hermetic.
+`test/tools_test.dart`. Integration tests run against a fake VM Service
+WebSocket server (`test/fake_vm_service.dart`): connection, evaluate, library
+resolution, session targeting, dead-session handling, log forwarding, and the
+expression watch. Every app-side snippet the tree and interaction tools emit is
+parsed with the analyzer in `test/snippets_test.dart`. None of this requires a
+live Flutter app, so CI stays hermetic.
 
 Behaviour against a real app has been verified manually against a Flutter web
 build: discovery, auto-connect, state injection, deferred-rebuild behaviour, and

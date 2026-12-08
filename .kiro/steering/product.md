@@ -30,15 +30,20 @@ An AI agent operating an app the developer is running locally in debug mode.
 
 ## Key features
 
-Five MCP tools:
+Nineteen MCP tools, in six groups:
 
-| Tool | Purpose |
+| Group | Tools |
 | --- | --- |
-| `discover_running_apps` | List running apps and their VM Service URIs. |
-| `connect_to_app` | Connect. Takes no arguments — it auto-discovers. |
-| `list_active_state_holders` | Report live state, or probe named expressions. |
-| `inject_state_variable` | Evaluate Dart to mutate state. |
-| `trigger_route_navigation` | Push a named route. |
+| Connection | `discover_running_apps`, `connect_to_app` (returns the session id) |
+| State | `list_active_state_holders`, `suggest_state_holders`, `inject_state_variable` |
+| UI inspection | `read_widget_tree`, `find_widgets`, `read_screen_text` |
+| UI interaction | `tap_widget`, `enter_text`, `swipe` |
+| Observation | `read_app_logs`, `start_state_watch`, `stop_state_watch` |
+| Navigation & refresh | `trigger_route_navigation`, `pop_route`, `start_change_refresh`, `refresh_changed_members`, `stop_change_refresh` |
+
+Every tool takes an optional `app` session id, so several apps can be driven in
+one conversation. Discovered sessions reconnect automatically through the Dart
+Tooling Daemon after an app restart.
 
 Works with any state management. Riverpod, Bloc, GetX, plain objects and
 hand-rolled libraries differ only in how you obtain a reference and whether they
@@ -49,7 +54,8 @@ self-notify — nothing is special-cased.
 - **No app instrumentation.** The target app is unmodified, so discovery must
   work from outside the process.
 - **Flutter Web cannot be enumerated.** `getClassList`, `rootLib.variables` and
-  `dart:mirrors` are all unavailable there, so state is addressed by name.
+  `dart:mirrors` are all unavailable there, so state is addressed by name —
+  `suggest_state_holders` derives those names from the app's source.
 - **The VM Service URI is per-run.** Its path segment is an auth code that
   changes on every relaunch, which is why connection is a tool call backed by
   Dart Tooling Daemon discovery rather than a configured constant.
@@ -57,7 +63,8 @@ self-notify — nothing is special-cased.
 ## Non-goals
 
 - Not a production or release-build tool; no VM Service is exposed then.
-- Not a UI automation framework. It changes state; it does not tap pixels.
+- Not a UI automation framework for CI: interactions drive a debug session
+  over the VM Service, not headless test bindings.
 - Not a debugger replacement.
 
 ## Security posture

@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter_ai_whisper/app_log.dart';
 import 'package:vm_service/vm_service.dart';
 import 'package:vm_service/vm_service_io.dart';
 
@@ -41,6 +42,8 @@ class VmBridge {
   String? _reloadServiceMethod;
   Future<String?>? _reloadServiceLookup;
   StreamSubscription<Event>? _serviceSub;
+  final List<StreamSubscription<Event>> _logSubs = [];
+  final _logController = StreamController<AppLogEntry>.broadcast();
 
   /// Whether a VM Service session and an isolate are both selected.
   bool get isConnected => _vmService != null && _isolateId != null;
@@ -54,6 +57,15 @@ class VmBridge {
   String? get connectedUri => _wsUri;
   String? _wsUri;
 
+  /// Recent app log lines captured from the VM Service streams.
+  ///
+  /// Filled from the moment [connect] succeeds, so the buffer holds the
+  /// logs that were printed while the agent was not reading them.
+  final logBuffer = AppLogBuffer();
+
+  /// Live app log lines, also mirrored into [logBuffer].
+  Stream<AppLogEntry> get appLogs => _logController.stream;
+
   /// Opens [wsUri], selects the `main()` isolate, and caches its root library.
   ///
   /// Throws a [StateError] when the VM exposes no isolates.
@@ -62,6 +74,30 @@ class VmBridge {
     _vmService = await vmServiceConnectUri(wsUri);
     _wsUri = wsUri;
     await _bindMainIsolate();
+    await _enableAppLogStreams();
+  }
+
+  /// Subscribes to the app's `Stdout`, `Stderr`, and `Logging` streams so
+  /// [appLogs] and [logBuffer] see what the app prints.
+  Future<void> _enableAppLogStreams() async {
+    final service = _vmService;
+    if (service == null) return;
+    for (final streamId in const ['Stdout', 'Stderr', 'Logging']) {
+      try {
+        await service.streamListen(streamId);
+      } on RPCError {
+        // Already subscribed, or the target does not implement the stream.
+        continue;
+      }
+      _logSubs.add(
+        service.onEvent(streamId).listen((event) {
+          final entry = AppLogDecoder.decode(streamId, event);
+          if (entry == null) return;
+          logBuffer.add(entry);
+          _logController.add(entry);
+        }),
+      );
+    }
   }
 
   /// Selects the current `main()` isolate.
@@ -111,6 +147,10 @@ class VmBridge {
   Future<void> disconnect() async {
     await _serviceSub?.cancel();
     _serviceSub = null;
+    for (final sub in _logSubs) {
+      await sub.cancel();
+    }
+    _logSubs.clear();
     try {
       await _vmService?.dispose();
     } catch (_) {}
@@ -120,6 +160,22 @@ class VmBridge {
     _isolateId = null;
     _rootLibraryId = null;
     _wsUri = null;
+  }
+
+  /// Cheap liveness probe: `getVM` over the live socket.
+  ///
+  /// A dropped WebSocket (the app stopped, or was restarted by a new
+  /// `flutter run`) leaves `isConnected` true but never answers, so callers
+  /// that need to distinguish live from dead use this.
+  Future<bool> isAlive({Duration timeout = const Duration(seconds: 3)}) async {
+    final service = _vmService;
+    if (service == null) return false;
+    try {
+      await service.getVM().timeout(timeout);
+      return true;
+    } on Object {
+      return false;
+    }
   }
 
   /// Evaluates [expression] in one library scope.
@@ -172,8 +228,8 @@ class VmBridge {
 
   /// Evaluates [expression] and returns its value as a string,
   /// or null when the expression is not a value expression.
-  Future<String?> probe(String expression) async {
-    final result = await evaluate(expression);
+  Future<String?> probe(String expression, {String? libraryUri}) async {
+    final result = await evaluate(expression, libraryUri: libraryUri);
     if (result is ErrorRef) return null;
     return (result as InstanceRef).valueAsString;
   }
@@ -290,10 +346,7 @@ class VmBridge {
       // A second subscriber does not get the registration replay.
     }
     if (!done.isCompleted) {
-      await done.future.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () {},
-      );
+      await done.future.timeout(const Duration(seconds: 2), onTimeout: () {});
     }
     return _reloadServiceMethod;
   }

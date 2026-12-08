@@ -7,6 +7,7 @@ import 'package:flutter_ai_whisper/refresh/package_sources.dart';
 import 'package:flutter_ai_whisper/refresh/parse_members.dart';
 import 'package:flutter_ai_whisper/refresh/refresh_client.dart';
 import 'package:flutter_ai_whisper/refresh/refresh_plan.dart';
+import 'package:flutter_ai_whisper/sessions.dart';
 import 'package:flutter_ai_whisper/tools/start_change_refresh.dart';
 import 'package:mcp_server/mcp_server.dart';
 import 'package:test/test.dart';
@@ -180,17 +181,21 @@ void main() {
   });
 
   group('change refresh tools', () {
+    final sessions = SessionRegistry();
+
+    ChangeRefreshService service() => ChangeRefreshService(
+      createClient: (bridge) => FakeClient(),
+      onReport: (message, {required bool isError}) {},
+    );
+
     test('start_change_refresh requires a package root', () async {
-      final result = await startChangeRefresh(
-        _watch(connected: false),
-        const {},
-      );
+      final result = await startChangeRefresh(sessions, service(), const {});
       expect(result.isError, isTrue);
       expect(textOf(result), contains('packageRoot'));
     });
 
     test('start_change_refresh requires a connected app', () async {
-      final result = await startChangeRefresh(_watch(connected: false), {
+      final result = await startChangeRefresh(sessions, service(), {
         'packageRoot': '/app',
       });
       expect(result.isError, isTrue);
@@ -198,11 +203,17 @@ void main() {
     });
 
     test('refresh_changed_members requires a connected app', () async {
-      final result = await refreshChangedMembers(_watch(connected: false), {
+      final result = await refreshChangedMembers(sessions, service(), {
         'packageRoot': '/app',
       });
       expect(result.isError, isTrue);
       expect(textOf(result), contains('Not connected'));
+    });
+
+    test('refresh_changed_members explains a missing watch', () async {
+      final result = await refreshChangedMembers(sessions, service(), const {});
+      expect(result.isError, isTrue);
+      expect(textOf(result), contains('No change refresh is running'));
     });
   });
 
@@ -231,18 +242,6 @@ LibrarySource _library(String contents) => LibrarySource(
   libraryUri: 'package:sample/home.dart',
   contents: contents,
 );
-
-ChangeRefreshWatch _watch({required bool connected}) {
-  final client = FakeClient()..connected = connected;
-  return ChangeRefreshWatch(
-    controller: ChangeRefreshController(
-      readSources: (_) async => const [],
-      analyze: (_) async => const AnalysisResult(clean: true, detail: ''),
-      client: client,
-    ),
-    onReport: (message, {required bool isError}) {},
-  );
-}
 
 String textOf(dynamic result) {
   final content = result.content as List<Object?>;
@@ -301,6 +300,10 @@ class FakeClient implements RefreshClient {
   }) async {
     calls.add(label);
     invokes.add('$className.$methodName');
-    return ActionResult(label: label, ok: invokeOk, detail: invokeOk ? 'ok' : 'call failed');
+    return ActionResult(
+      label: label,
+      ok: invokeOk,
+      detail: invokeOk ? 'ok' : 'call failed',
+    );
   }
 }

@@ -1,19 +1,23 @@
 /// The `list_active_state_holders` MCP tool.
 library;
 
+import 'package:flutter_ai_whisper/sessions.dart';
 import 'package:flutter_ai_whisper/state_discoverer.dart';
-import 'package:flutter_ai_whisper/vm_bridge.dart';
+import 'package:flutter_ai_whisper/tools/tool_utils.dart';
 import 'package:mcp_server/mcp_server.dart';
 
 /// Reports live state holders, or probes Dart expressions named in [args].
 ///
-/// [args] may include `filter`, `expressions`, and `libraryUri`. On Flutter
-/// Web, automatic enumeration is unavailable, so `expressions` is required.
+/// [args] may include `app`, `filter`, `expressions`, and `libraryUri`. On
+/// Flutter Web, automatic enumeration is unavailable, so `expressions` is
+/// required there — or call `suggest_state_holders` to derive the names from
+/// the app's source.
 Future<CallToolResult> listActiveStateHolders(
-  VmBridge bridge,
+  SessionRegistry registry,
   Map<String, dynamic> args,
 ) async {
   try {
+    final bridge = await registry.resolve(args);
     final discoverer = StateDiscoverer(bridge);
 
     // `expressions` lets the agent name holders it found in the app's source.
@@ -46,13 +50,14 @@ Future<CallToolResult> listActiveStateHolders(
 
     if (filtered.isEmpty) {
       final hint = bridge.supportsClassList
-          ? 'No state holders matched. Try a `filter`, or pass `expressions` '
-                'such as ["counterCubit.count"].'
+          ? 'No state holders matched. Try a `filter`, pass `expressions` '
+                'such as ["counterCubit.count"], or call suggest_state_holders '
+                'to scan the app source for candidate names.'
           : 'Automatic enumeration is unavailable on Flutter Web, so nothing '
-                'was found. Read the app source for top-level state objects '
-                'and pass `expressions`, e.g. '
-                '["counterCubit.count", "authNotifier.isLoggedIn"].';
-      return CallToolResult(content: [TextContent(text: hint)]);
+                'was found. Call suggest_state_holders to scan the app source '
+                'for candidate names and probe them, or pass `expressions`, '
+                'e.g. ["counterCubit.count", "authNotifier.isLoggedIn"].';
+      return toolText(hint);
     }
 
     final json = StringBuffer();
@@ -69,13 +74,13 @@ Future<CallToolResult> listActiveStateHolders(
 
     final footer = bridge.supportsClassList
         ? ''
-        : '\n\n(note: Flutter Web — supply `expressions` to inspect named state)';
+        : '\n\n(note: Flutter Web — supply `expressions` or call '
+              'suggest_state_holders to inspect named state)';
 
-    return CallToolResult(content: [TextContent(text: '$json$footer')]);
+    return toolText('$json$footer');
+  } on StateError catch (e) {
+    return toolError('$e');
   } catch (e) {
-    return CallToolResult(
-      content: [TextContent(text: 'Error listing state holders: $e')],
-      isError: true,
-    );
+    return toolError('Error listing state holders: $e');
   }
 }

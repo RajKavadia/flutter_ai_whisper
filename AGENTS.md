@@ -9,9 +9,9 @@ this file is the single source of truth.
 
 ## What this is
 
-A Dart CLI that speaks MCP on `stdio` and exposes five tools. It is **not** a
-Flutter app and has no Flutter dependency — it is an external process that talks
-to a running app over a WebSocket.
+A Dart CLI that speaks MCP on `stdio` and exposes nineteen tools. It is **not**
+a Flutter app and has no Flutter dependency — it is an external process that
+talks to a running app over a WebSocket.
 
 ```
 MCP client  ──stdio/JSON-RPC──>  bin/main.dart  ──WebSocket──>  app isolate
@@ -69,14 +69,44 @@ Known failure modes:
 
 | Tool | Purpose |
 | --- | --- |
-| `discover_running_apps` | List running apps and their VM Service URIs via DTD. |
-| `connect_to_app` | Connect. Safe with no arguments — auto-discovers. |
+| `discover_running_apps` | List running apps and their VM Service URIs via DTD, plus already-connected sessions. |
+| `connect_to_app` | Connect. Safe with no arguments — auto-discovers. Returns the session id. |
 | `list_active_state_holders` | Report live state; or probe given `expressions`. |
+| `suggest_state_holders` | Scan the app source for holder names and probe them — the Flutter Web fallback. |
 | `inject_state_variable` | Evaluate Dart to mutate state. |
-| `trigger_route_navigation` | Push a named route. |
+| `trigger_route_navigation` | Push, replace, or clear-and-push a named route. |
+| `pop_route` | Pop the top route with `maybePop`. |
+| `read_widget_tree` | Dump the live element tree with keys and text. |
+| `find_widgets` | Match widgets by `type` / `key` / `text`; reports index and ancestors. |
+| `read_screen_text` | Every visible text string — the "did the screen change" check. |
+| `tap_widget` | Tap a matched widget through real pointer events. |
+| `enter_text` | Fill a text field's controller, optionally invoking `onSubmitted`. |
+| `swipe` | Drag from a widget (or screen center) left/right/up/down. |
+| `read_app_logs` | Captured stdout/stderr/`dart:developer` lines; also forwarded live as MCP logs. |
+| `start_state_watch` | Poll expressions; notify on change. |
+| `stop_state_watch` | Stop the watch. |
 | `start_change_refresh` | When analysis is clean, hot reload and call changed methods. |
 | `refresh_changed_members` | Run one clean-analysis refresh and report what was called. |
 | `stop_change_refresh` | Stop the refresh interval. |
+
+Prefer these tools over hand-written `evaluate` snippets. They exist because
+the snippet form is error-prone: `find_widgets` then `tap_widget` with the same
+criteria and `index` replaces the element-tree walk; `read_screen_text`
+replaces the tree walk that reads `Text` widgets.
+
+## Sessions, targeting, and reconnection
+
+`connect_to_app` returns a session id like `app-1`. Every other tool accepts
+that id as its optional `app` argument; omit it to use the most recently
+connected app. Sessions stay open in parallel, so one agent can drive an
+Android app and a Chrome app in the same conversation.
+
+Before each call the server probes the socket. If the app stopped or was
+relaunched, a **discovered** session reconnects automatically through DTD
+(notices arrive as MCP logs) and the call proceeds; the same `VmBridge`
+instance is reused, so watches survive the reconnect. A session opened from a
+pasted `vmUri` cannot auto-reconnect — the auth code is per-run — and the
+error says to call `connect_to_app` with no arguments.
 
 ## DevTools extension
 
@@ -98,10 +128,11 @@ Full parameter tables are in `README.md`.
 | `dart:mirrors` | yes | **no** |
 | Route navigation | yes | yes |
 
-**On Flutter Web you cannot enumerate state.** Name it via `expressions`.
-Practical workflow: read the app's source, find top-level state objects, then
-probe them by name. The agent has filesystem access, so this is the intended
-flow — not a limitation to work around.
+**On Flutter Web you cannot enumerate state.** Call `suggest_state_holders`
+with the app's `packageRoot`: it scans `lib/**.dart` for state-like top-level
+variables and classes and probes the variables live in their declaring
+libraries. Manual fallback: read the source, then name the holders via
+`expressions` on `list_active_state_holders`.
 
 On native, class-name-pattern discovery works, but it is heuristic.
 
@@ -234,9 +265,36 @@ walk(WidgetsBinding.instance.rootElement!);
 Pop back to the route before injecting, and **poll** for the rebuild rather than
 sleeping a fixed amount.
 
-Confirm the view changed by walking the element tree and reading `Text` widgets,
-not by re-reading the variable. A `static int buildCount = 0;` incremented in
-`build()` makes this assertable.
+Confirm the view changed with `read_screen_text`, not by re-reading the
+variable. A `static int buildCount = 0;` incremented in `build()` makes rebuilds
+assertable — read it back through `inject_state_variable` with the declaring
+`libraryUri`, or list it as a `start_state_watch` expression. When an injection
+does something unexpected, `read_app_logs` shows the framework error the app
+printed.
+
+## Driving the UI
+
+`tap_widget`, `enter_text`, and `swipe` locate widgets with the same criteria
+as `find_widgets` — `type` (class-name substring), `key`, `text`, and `index`
+among matches — then act on the matched element through real pointer events
+(`WidgetsBinding.handlePointerEvent`), so the app's own recognizers respond.
+
+```json
+{ "name": "tap_widget", "arguments": { "type": "Elevated", "text": "Sign in" } }
+```
+
+Notes:
+
+- The tap lands on the center of the widget's `RenderBox`. If the match is not
+  visible (covered or scrolled offscreen), the tap still dispatches at that
+  position — find the exact match first with `find_widgets`, and check
+  `ancestors`.
+- `enter_text` writes the field's controller and optionally calls
+  `onSubmitted`. `onChanged` does **not** fire for programmatic writes.
+- `swipe` without criteria starts from the screen center — for lists, give the
+  widget to drag (e.g. a `PageView` or `ListTile`).
+- After each interaction, confirm with `read_screen_text`; check
+  `read_app_logs` when nothing happens.
 
 ## State-management specifics
 
@@ -293,25 +351,49 @@ dart format .
 dart pub publish --dry-run
 ```
 
+CI runs the same checks plus the example app and the DevTools extension with
+the Flutter SDK (`.github/workflows/ci.yml`).
+
 ### Layout
 
 | Path | Role |
 | --- | --- |
 | `bin/main.dart` | CLI arg parsing, MCP server, tool registration + schemas |
-| `lib/vm_bridge.dart` | VM Service connection, isolate/library resolution, `evaluate` |
+| `lib/vm_bridge.dart` | VM Service connection, isolate/library resolution, `evaluate`, log capture |
+| `lib/sessions.dart` | Connected-app registry, `app` targeting, auto-reconnect |
 | `lib/discovery.dart` | Finds running apps via the Dart Tooling Daemon |
 | `lib/state_discoverer.dart` | Class-pattern + library-variable discovery, expression probing |
+| `lib/state_candidates.dart` | Static source scan backing `suggest_state_holders` |
+| `lib/app_log.dart` | App log decoding and ring buffer |
+| `lib/watch/state_watch.dart` | Expression polling watch |
+| `lib/server_prompts.dart` | MCP prompts and resources |
 | `lib/tools/*.dart` | One file per tool; each is a `Future<CallToolResult>` |
+| `lib/refresh/` | Change-refresh: analysis gate, member parsing, planning |
+| `test/fake_vm_service.dart` | In-test VM Service WebSocket server |
 
 ### Adding a tool
 
 1. Add a handler in `lib/tools/<tool_name>.dart` returning
    `Future<CallToolResult>`. Return `isError: true` for expected failures.
+   Resolve the bridge with `await registry.resolve(args)` — never take a
+   `VmBridge` directly, so `app` targeting and reconnection keep working.
 2. Register it in `bin/main.dart` with `server.addTool`, including a full JSON
-   schema — the agent only sees that description.
-3. Add tests in `test/tools_test.dart` covering argument validation and the
+   schema — the agent only sees that description. Spread `appParamSchema` into
+   the properties for the `app` argument.
+3. If the tool evaluates generated Dart inside the app, add a case to
+   `test/snippets_test.dart` — it parses every emitted snippet with the
+   analyzer, which catches escaping bugs no unit test spots.
+4. Add tests in `test/tools_test.dart` covering argument validation and the
    disconnected path.
-4. Document it in `README.md` and the table above.
+5. Document it in `README.md` and the table above.
+
+### Prompts and resources
+
+The server also registers MCP prompts (`connect-and-list-state`,
+`set-state-and-confirm`, `open-route-and-verify`, `drive-the-ui`) that package
+the recipes in this file, and resources (`flutter-ai-whisper://sessions`,
+`flutter-ai-whisper://app-logs`) exposing the session list and captured logs.
+They live in `lib/server_prompts.dart`.
 
 ### Conventions
 

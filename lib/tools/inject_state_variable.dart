@@ -1,7 +1,8 @@
 /// The `inject_state_variable` MCP tool.
 library;
 
-import 'package:flutter_ai_whisper/vm_bridge.dart';
+import 'package:flutter_ai_whisper/sessions.dart';
+import 'package:flutter_ai_whisper/tools/tool_utils.dart';
 import 'package:mcp_server/mcp_server.dart';
 import 'package:vm_service/vm_service.dart';
 
@@ -13,7 +14,7 @@ import 'package:vm_service/vm_service.dart';
 /// `targetExpression` + `newValueExpression` builds `target = value`, which
 /// only works for assignable (non-final) targets.
 Future<CallToolResult> injectStateVariable(
-  VmBridge bridge,
+  SessionRegistry registry,
   Map<String, dynamic> args,
 ) async {
   try {
@@ -22,50 +23,34 @@ Future<CallToolResult> injectStateVariable(
     final newValue = args['newValueExpression'] as String?;
 
     if (expression == null && (target == null || newValue == null)) {
-      return CallToolResult(
-        content: const [
-          TextContent(
-            text:
-                'Provide either `expression`, or both `targetExpression` '
-                'and `newValueExpression`.',
-          ),
-        ],
-        isError: true,
+      return toolError(
+        'Provide either `expression`, or both `targetExpression` '
+        'and `newValueExpression`.',
       );
     }
 
     final code = expression ?? '$target = $newValue';
     final libraryUri = args['libraryUri'] as String?;
 
+    final bridge = await registry.resolve(args);
     final result = await bridge.evaluate(code, libraryUri: libraryUri);
 
     if (result is ErrorRef) {
-      return CallToolResult(
-        content: [
-          TextContent(
-            text:
-                'Injection failed.\n'
-                'Expression: $code'
-                '${libraryUri == null ? "" : "\nLibrary: $libraryUri"}\n'
-                'Error: ${result.message ?? "unknown"}',
-          ),
-        ],
-        isError: true,
+      return toolError(
+        'Injection failed.\n'
+        'Expression: $code'
+        '${libraryUri == null ? "" : "\nLibrary: $libraryUri"}\n'
+        'Error: ${result.message ?? "unknown"}',
       );
     }
 
     final ref = result as InstanceRef;
-    return CallToolResult(
-      content: [
-        TextContent(
-          text: 'Applied `$code`\nReturned: ${ref.valueAsString ?? "<void>"}',
-        ),
-      ],
+    return toolText(
+      'Applied `$code`\nReturned: ${ref.valueAsString ?? "<void>"}',
     );
+  } on StateError catch (e) {
+    return toolError('$e');
   } catch (e) {
-    return CallToolResult(
-      content: [TextContent(text: 'Error injecting state: $e')],
-      isError: true,
-    );
+    return toolError('Error injecting state: $e');
   }
 }

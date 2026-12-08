@@ -3,7 +3,7 @@
 Guidance for Claude Code (and other Claude tools) working on **flutter_ai_whisper**.
 
 **Read `AGENTS.md` first — it is the canonical guide** covering architecture,
-the five tools, platform differences, scope and reachability, expression rules,
+the nineteen tools, platform differences, scope and reachability, expression rules,
 rebuild semantics, state-management recipes, and the development workflow. This
 file adds Claude-specific notes only.
 
